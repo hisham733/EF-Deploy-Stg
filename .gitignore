@@ -1,0 +1,7 @@
+# Environment variables
+.env
+
+# Local deployment scripts
+build_ef_image.sh
+ef-deploy-github-docker-image.sh
+update-custom-tag.sh
