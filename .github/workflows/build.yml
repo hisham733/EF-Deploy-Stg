@@ -127,3 +127,15 @@ jobs:
           while IFS= read -r tag; do
             [ -n "$tag" ] && docker push "$tag"
           done <<< "$IMAGE_TAGS"
+          
+      - name: Show frappe_docker revision
+        working-directory: frappe_docker
+        run: |
+          echo "=== BRANCH ==="
+          git branch --show-current
+      
+          echo "=== COMMIT ==="
+          git rev-parse HEAD
+      
+          echo "=== COMMIT DETAILS ==="
+          git log -1 --format='%H%n%cs%n%s'
