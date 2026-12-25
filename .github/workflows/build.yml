@@ -139,3 +139,121 @@ jobs:
       
           echo "=== COMMIT DETAILS ==="
           git log -1 --format='%H%n%cs%n%s'
+
+      # 3. Full frappe_docker and Socket.IO compatibility audit
+      - name: Full Socket.IO and Backend Compatibility Audit
+        working-directory: frappe_docker
+        shell: bash
+        run: |
+          set +e
+
+          section() {
+            echo ""
+            echo "=================================================="
+            echo "$1"
+            echo "=================================================="
+          }
+
+          section "1. REPOSITORY INFORMATION"
+          echo "Branch:"
+          git branch --show-current
+          echo "Commit:"
+          git rev-parse HEAD
+          echo "Commit details:"
+          git log -1 --format='%H%n%cs%n%s'
+          echo "Remote:"
+          git remote -v | sed 's/https:\/\/[^@]*@/https:\/\//g'
+
+          section "2. FRAPPE DOCKER VERSION HISTORY"
+          git log -10 --format='%h | %cs | %s'
+
+          section "3. CHECK BACKEND FILE LOCATIONS"
+          find . -type f \( \
+            -name 'check-backend.js' -o \
+            -name '*entrypoint*.sh' -o \
+            -name '*configurator*' \
+          \) -not -path './.git/*' -print
+
+          section "4. CHECK BACKEND FILE CONTENT"
+          while IFS= read -r file; do
+            [ -f "$file" ] || continue
+            echo ""
+            echo "----- FILE: $file -----"
+            cat "$file"
+          done < <(find . -type f -name 'check-backend.js' -not -path './.git/*')
+
+          section "5. SOCKET.IO STARTUP REFERENCES"
+          grep -RniE \
+            'check-backend|socketio\.js|socket\.io|webserver_host|webserver_port' \
+            resources/ images/ \
+            --exclude-dir=.git 2>/dev/null
+
+          section "6. MAIN ENTRYPOINT FILES"
+          for file in \
+            resources/core/main-entrypoint.sh \
+            resources/core/entrypoint.sh \
+            images/layered/Containerfile
+          do
+            if [ -f "$file" ]; then
+              echo ""
+              echo "----- FILE: $file -----"
+              cat "$file"
+            fi
+          done
+
+          section "7. CONFIGURATOR FILES"
+          find . -type f \
+            \( -iname '*configurator*' -o -iname '*configure*' \) \
+            -not -path './.git/*' -print
+
+          section "8. CONFIGURATION REFERENCES"
+          grep -RniE \
+            'webserver_host|webserver_port|socketio_port|redis_socketio|BACKEND|get_url' \
+            resources/ images/ \
+            --exclude-dir=.git 2>/dev/null
+
+          section "9. HISTORY OF CHECK-BACKEND"
+          FILE=$(find resources -type f -name 'check-backend.js' -print -quit)
+
+          if [ -n "$FILE" ]; then
+            echo "File: $FILE"
+
+            echo ""
+            echo "File introduction:"
+            git log --follow --diff-filter=A \
+              --format='%H%n%cs%n%s' -- "$FILE"
+
+            echo ""
+            echo "File change history:"
+            git log --follow -10 \
+              --format='%h | %cs | %s' -- "$FILE"
+
+            echo ""
+            echo "Blame:"
+            git blame "$FILE" || true
+          else
+            echo "check-backend.js not found in resources/"
+          fi
+
+          section "10. SOCKET.IO RELATED GIT CHANGES"
+          git log -20 --all --format='%h | %cs | %s' \
+            -- resources/core images/layered
+
+          section "11. FRAPPE V15 AND V16 REFERENCES"
+          grep -RniE \
+            '15\.|16\.|v15|v16|Frappe v' \
+            resources/core images/layered \
+            --exclude-dir=.git 2>/dev/null
+
+          section "12. DOCKER BUILD ARGUMENTS"
+          grep -nE \
+            'ARG |ENV |FRAPPE_BRANCH|SOCKETIO|BACKEND|COPY|ENTRYPOINT|CMD' \
+            images/layered/Containerfile
+
+          section "13. WORKFLOW BUILD CONFIGURATION"
+          echo "FRAPPE_BRANCH:"
+          grep -Rni 'FRAPPE_BRANCH' .github 2>/dev/null || true
+
+          section "14. FINAL AUDIT STATUS"
+          echo "Repository audit completed."
+          echo "No Docker image was built or modified by this audit step."
