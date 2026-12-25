@@ -1,4 +1,3 @@
-
 name: Build and Push Custom Frappe Image
 
 on:
@@ -11,29 +10,91 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      EXPECTED_FRAPPE_DOCKER_COMMIT: 0344dc6ea80a485f6754c1d752bb52b82613e306
+      FRAPPE_BRANCH: v15.88.0
+
     steps:
       # 1. Checkout image-builder repository
       - name: Checkout this repo
         uses: actions/checkout@v4
 
-      # 2. Checkout frappe_docker
+      # 2. Checkout exact frappe_docker production commit
       - name: Checkout frappe_docker
         uses: actions/checkout@v4
         with:
           repository: frappe/frappe_docker
+          ref: 0344dc6ea80a485f6754c1d752bb52b82613e306
           path: frappe_docker
+          fetch-depth: 1
 
-      # 3. Copy apps.json
+      # 3. Verify exact commit before continuing
+      - name: Verify frappe_docker commit
+        working-directory: frappe_docker
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTUAL_COMMIT="$(git rev-parse HEAD)"
+
+          echo "Expected: $EXPECTED_FRAPPE_DOCKER_COMMIT"
+          echo "Actual:   $ACTUAL_COMMIT"
+
+          if [ "$ACTUAL_COMMIT" != "$EXPECTED_FRAPPE_DOCKER_COMMIT" ]; then
+            echo "::error::frappe_docker commit mismatch!"
+            exit 1
+          fi
+
+          echo "Verified production frappe_docker commit."
+
+      # 4. Verify required build files
+      - name: Verify build files
+        working-directory: frappe_docker
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REQUIRED_FILES=(
+            "images/layered/Containerfile"
+            "resources/core/main-entrypoint.sh"
+          )
+
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "::error::Required file missing: $file"
+              exit 1
+            fi
+            echo "Found: $file"
+          done
+
+          echo "Build file validation passed."
+
+      # 5. Show frappe_docker revision
+      - name: Show frappe_docker revision
+        working-directory: frappe_docker
+        run: |
+          echo "=== BRANCH ==="
+          git branch --show-current
+
+          echo "=== COMMIT ==="
+          git rev-parse HEAD
+
+          echo "=== COMMIT DETAILS ==="
+          git log -1 --format='%H%n%cs%n%s'
+
+      # 6. Copy apps.json
       - name: Copy apps.json into frappe_docker context
         run: |
           cp apps.json frappe_docker/apps.json
 
-      # 4. Inject separate PATs for private repositories
+      # 7. Inject separate PATs for private repositories
       - name: Inject GitHub PATs
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
           CMM_PAT: ${{ secrets.CMM }}
         run: |
+          set -euo pipefail
+
           python3 - <<'PY'
           import json
           import os
@@ -80,7 +141,7 @@ jobs:
               print(f"Configured: {app['url'].split('@')[-1]}")
           PY
 
-      # 5. Docker metadata
+      # 8. Docker metadata
       - name: Docker metadata (generate tags)
         id: meta
         uses: docker/metadata-action@v5
@@ -93,19 +154,22 @@ jobs:
             type=raw,value=latest
             type=sha
 
-      # 6. Login Docker Hub
+      # 9. Login Docker Hub
       - name: Log in to Docker Hub
         env:
           DOCKER_PAT: ${{ secrets.DOCKER_PAT }}
         run: |
+          set -euo pipefail
           echo "$DOCKER_PAT" | docker login -u hisham733 --password-stdin
 
-      # 7. Build image
+      # 10. Build image
       - name: Build image
         working-directory: frappe_docker
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
+          set -euo pipefail
+
           TAG_ARGS=()
 
           while IFS= read -r tag; do
@@ -113,39 +177,30 @@ jobs:
           done <<< "$IMAGE_TAGS"
 
           docker build \
-            --build-arg=FRAPPE_BRANCH=v15.88.0 \
+            --build-arg=FRAPPE_BRANCH="$FRAPPE_BRANCH" \
             --build-arg=CACHE_BUST="${{ github.sha }}" \
             --secret=id=apps_json,src=apps.json \
             "${TAG_ARGS[@]}" \
             --file=images/layered/Containerfile .
 
-      # 8. Push all image tags
+      # 11. Push all image tags
       - name: Push image tags
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
+          set -euo pipefail
+
           while IFS= read -r tag; do
             [ -n "$tag" ] && docker push "$tag"
           done <<< "$IMAGE_TAGS"
-          
-      - name: Show frappe_docker revision
-        working-directory: frappe_docker
-        run: |
-          echo "=== BRANCH ==="
-          git branch --show-current
-      
-          echo "=== COMMIT ==="
-          git rev-parse HEAD
-      
-          echo "=== COMMIT DETAILS ==="
-          git log -1 --format='%H%n%cs%n%s'
 
-      # 3. Full frappe_docker and Socket.IO compatibility audit
+      # 12. Full Socket.IO and Backend Compatibility Audit
       - name: Full Socket.IO and Backend Compatibility Audit
+        if: always()
         working-directory: frappe_docker
         shell: bash
         run: |
-          set +e
+          set -uo pipefail
 
           section() {
             echo ""
@@ -155,40 +210,34 @@ jobs:
           }
 
           section "1. REPOSITORY INFORMATION"
-          echo "Branch:"
           git branch --show-current
-          echo "Commit:"
           git rev-parse HEAD
-          echo "Commit details:"
           git log -1 --format='%H%n%cs%n%s'
-          echo "Remote:"
-          git remote -v | sed 's/https:\/\/[^@]*@/https:\/\//g'
 
-          section "2. FRAPPE DOCKER VERSION HISTORY"
-          git log -10 --format='%h | %cs | %s'
-
-          section "3. CHECK BACKEND FILE LOCATIONS"
+          section "2. CHECK BACKEND FILE LOCATIONS"
           find . -type f \( \
             -name 'check-backend.js' -o \
             -name '*entrypoint*.sh' -o \
             -name '*configurator*' \
           \) -not -path './.git/*' -print
 
-          section "4. CHECK BACKEND FILE CONTENT"
+          section "3. CHECK BACKEND FILE CONTENT"
           while IFS= read -r file; do
-            [ -f "$file" ] || continue
             echo ""
             echo "----- FILE: $file -----"
             cat "$file"
-          done < <(find . -type f -name 'check-backend.js' -not -path './.git/*')
+          done < <(
+            find . -type f -name 'check-backend.js' \
+              -not -path './.git/*'
+          )
 
-          section "5. SOCKET.IO STARTUP REFERENCES"
+          section "4. SOCKET.IO STARTUP REFERENCES"
           grep -RniE \
             'check-backend|socketio\.js|socket\.io|webserver_host|webserver_port' \
             resources/ images/ \
-            --exclude-dir=.git 2>/dev/null
+            --exclude-dir=.git 2>/dev/null || true
 
-          section "6. MAIN ENTRYPOINT FILES"
+          section "5. MAIN ENTRYPOINT AND CONTAINERFILE"
           for file in \
             resources/core/main-entrypoint.sh \
             resources/core/entrypoint.sh \
@@ -201,59 +250,51 @@ jobs:
             fi
           done
 
-          section "7. CONFIGURATOR FILES"
+          section "6. CONFIGURATOR FILES"
           find . -type f \
             \( -iname '*configurator*' -o -iname '*configure*' \) \
             -not -path './.git/*' -print
 
-          section "8. CONFIGURATION REFERENCES"
+          section "7. CONFIGURATION REFERENCES"
           grep -RniE \
             'webserver_host|webserver_port|socketio_port|redis_socketio|BACKEND|get_url' \
             resources/ images/ \
-            --exclude-dir=.git 2>/dev/null
+            --exclude-dir=.git 2>/dev/null || true
 
-          section "9. HISTORY OF CHECK-BACKEND"
-          FILE=$(find resources -type f -name 'check-backend.js' -print -quit)
+          section "8. HISTORY OF CHECK-BACKEND"
+          FILE="$(find resources -type f \
+            -name 'check-backend.js' -print -quit)"
 
           if [ -n "$FILE" ]; then
             echo "File: $FILE"
-
-            echo ""
-            echo "File introduction:"
             git log --follow --diff-filter=A \
               --format='%H%n%cs%n%s' -- "$FILE"
-
-            echo ""
-            echo "File change history:"
             git log --follow -10 \
               --format='%h | %cs | %s' -- "$FILE"
-
-            echo ""
-            echo "Blame:"
             git blame "$FILE" || true
           else
             echo "check-backend.js not found in resources/"
           fi
 
-          section "10. SOCKET.IO RELATED GIT CHANGES"
+          section "9. SOCKET.IO RELATED GIT CHANGES"
           git log -20 --all --format='%h | %cs | %s' \
             -- resources/core images/layered
 
-          section "11. FRAPPE V15 AND V16 REFERENCES"
+          section "10. FRAPPE V15 AND V16 REFERENCES"
           grep -RniE \
             '15\.|16\.|v15|v16|Frappe v' \
             resources/core images/layered \
-            --exclude-dir=.git 2>/dev/null
+            --exclude-dir=.git 2>/dev/null || true
 
-          section "12. DOCKER BUILD ARGUMENTS"
+          section "11. DOCKER BUILD ARGUMENTS"
           grep -nE \
             'ARG |ENV |FRAPPE_BRANCH|SOCKETIO|BACKEND|COPY|ENTRYPOINT|CMD' \
-            images/layered/Containerfile
+            images/layered/Containerfile || true
 
-          section "13. WORKFLOW BUILD CONFIGURATION"
-          echo "FRAPPE_BRANCH:"
+          section "12. WORKFLOW BUILD CONFIGURATION"
           grep -Rni 'FRAPPE_BRANCH' .github 2>/dev/null || true
 
-          section "14. FINAL AUDIT STATUS"
-          echo "Repository audit completed."
-          echo "No Docker image was built or modified by this audit step."
+          section "13. FINAL AUDIT STATUS"
+          echo "Audit completed."
+          echo "Expected frappe_docker commit: $EXPECTED_FRAPPE_DOCKER_COMMIT"
+          echo "Actual frappe_docker commit: $(git rev-parse HEAD)"
