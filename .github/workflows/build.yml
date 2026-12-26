@@ -81,6 +81,50 @@ jobs:
 
           echo "=== COMMIT DETAILS ==="
           git log -1 --format='%H%n%cs%n%s'
+          
+      # 5.1 Record application commits during Docker build
+      - name: Enable application commit recording
+        working-directory: frappe_docker
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("images/layered/Containerfile")
+          content = path.read_text()
+
+          marker = '  find apps -mindepth 1 -path "*/.git"'
+
+          if content.count(marker) != 1:
+              raise SystemExit(
+                  "Cannot locate unique Git cleanup step in Containerfile"
+              )
+
+          recording = r'''  echo "========== APPLICATION COMMITS ==========" && \
+            for app in apps/*; do \
+              [ -d "$app" ] || continue; \
+              if [ ! -e "$app/.git" ]; then \
+                echo "ERROR: Missing Git metadata for $app" >&2; \
+                exit 1; \
+              fi; \
+              commit="$(git -C "$app" rev-parse --verify HEAD)" || exit 1; \
+              printf '%s: %s\n' "$(basename "$app")" "$commit" || exit 1; \
+            done > app-commits.txt && \
+            test -s app-commits.txt && \
+            cat app-commits.txt && \
+            echo "=========================================" && \
+          '''
+
+          content = content.replace(marker, recording + marker)
+          path.write_text(content)
+
+          print("Application commit recording enabled successfully.")
+          PY
+
+          echo "=== UPDATED CONTAINERFILE ==="
+          git diff -- images/layered/Containerfile
 
       # 6. Copy apps.json
       - name: Copy apps.json into frappe_docker context
