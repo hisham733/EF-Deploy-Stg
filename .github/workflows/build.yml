@@ -226,6 +226,54 @@ jobs:
             --secret=id=apps_json,src=apps.json \
             "${TAG_ARGS[@]}" \
             --file=images/layered/Containerfile .
+        # 10.1 Extract and verify application commits
+      - name: Verify and display application commits
+        shell: bash
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+
+          IMAGE=$(head -n 1 <<< "$IMAGE_TAGS")
+
+          echo "========================================="
+          echo "IMAGE: $IMAGE"
+          echo "APPLICATION COMMITS"
+          echo "========================================="
+
+          docker run --rm \
+            --network none \
+            --entrypoint cat \
+            "$IMAGE" \
+            /home/frappe/frappe-bench/app-commits.txt \
+            > app-commits.txt
+
+          test -s app-commits.txt
+
+          cat app-commits.txt
+
+          echo "========================================="
+          echo "Total applications: $(wc -l < app-commits.txt)"
+          echo "========================================="
+
+          {
+            echo "## Application Commits"
+            echo ""
+            echo "**Image:** $IMAGE"
+            echo ""
+            echo "| Application | Commit SHA |"
+            echo "|---|---|"
+            awk -F ': ' '{print "| " $1 " | `" $2 "` |"}' app-commits.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+          
+        # 10.2 Save application commits as GitHub artifact
+      - name: Upload application commits
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-commits-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app-commits.txt
+          retention-days: 90
+          if-no-files-found: error
 
       # 11. Push all image tags
       - name: Push image tags
